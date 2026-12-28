@@ -29,10 +29,10 @@ Every call takes `(session, host, port, token, ...)`; `token` is optional: pass 
 | Modes | `async_get_modes`, `async_update_modes` (per-mode entry/exit delay, 0-180 s, default 60 s, and `chirpsEnabled` per mode including `disarmed`; administrator to change) |
 | Alarm events | `async_panic(type, service=)` (PANIC, FIRE, MEDICAL, SOS), `async_silence`, `async_get_alarm_events(active=, limit=)`; `alarm.event` stream message |
 | Sirens | `async_get_sirens`, `async_put_siren(node_id, kind, name=, duration_sec=)` (OUTDOOR 60-600 s, others fixed 600 s), `async_delete_siren`; `siren.changed` / `siren.removed` stream messages |
-| Events | `async_get_events` (filters `type` (str or list), `device_id`, `user_id`, `since`, `until`, `before`, `limit` 1-500; events carry `actor`, `deviceId`, `deviceName`) |
+| Events | `async_get_events` (filters `type` (str or list), `device_id`, `user_id`, `since`, `until`, `before`, `limit` 1-500; events carry `actor`, `deviceId`, `deviceName`; `keypad_code_rejected` events also carry `keypadNodeId`, `attemptCount` and `lastAttemptAt`, `None` on other types) |
 | Mode schedules | `async_get_mode_schedules`, `async_create_mode_schedule`, `async_update_mode_schedule(schedule_id, **fields)`, `async_delete_mode_schedule`; a clash is `ScheduleConflict` (`conflicts_with`); `mode-schedule.changed` / `.removed` stream messages |
 | HA links | `async_create_ha_link`, `async_delete_ha_link` |
-| Keypads | `async_list_keypads`, `async_chime_keypad`, `async_get_keypad_settings`, `async_update_keypad_settings` (`requireCodeToArm`, `volume` 0-99; administrator to change) |
+| Keypads | `async_list_keypads`, `async_chime_keypad`, `async_get_keypad_settings`, `async_update_keypad_settings` (`requireCodeToArm`, `volume` 0-99; administrator to change); `keypad.event` stream message (`input.kind` `code_rejected` carries `attempts`, see below) |
 | Schlage locks | `async_list_locks`, `async_get_lock`, `async_refresh_lock`, `async_update_lock_settings`, `async_list_lock_users`, `async_set_lock_user_code`, `async_clear_lock_user_code`, `async_get_lock_schedule_slots`, `async_set_lock_schedules_enabled`, `async_get_lock_schedule`, `async_set_lock_schedule`, `async_clear_lock_schedule`, `async_list_discoverable_locks`, `async_enroll_lock`, `async_unenroll_lock`, `async_set_locked`, `async_get_lock_mode_settings`, `async_put_lock_mode_settings` (arm on lock with a code or one touch, disarm on unlock, per-mode lock/unlock actions; all off by default; `lock.event` stream message); `lock_capabilities`, `lock_supports_schedule`, `validate_lock_code` (see below) |
 | Push channel | `async_stream_events` (sends keepalive pings, drops `pong`s; reconnect policy is the caller's) |
 
@@ -48,6 +48,14 @@ except NeedsBypass as err:
 ```
 
 `source` is `app`, `keypad`, `lock`, `schedule` or `alexa`; `lock` and `schedule` bypass automatically. `Panel` gains `bypassedDeviceIds`, `exitEndsAt` and `entryEndsAt` (all optional against older services).
+
+### Rejected keypad codes
+
+A code the keypad refuses (unknown, locked account, expired guest code, guest outside their schedule, or a duress code used to arm) is recorded as a security event and streamed. A refusal with no code typed, or a wrong code typed while disarmed, is not. The client never sees the code, the user or the reason.
+
+- **Stream.** `keypad.event` with `input = {"kind": "code_rejected", "attempts": n}` (`KeypadInput`). It arrives for every rejected code; `attempts` counts the keypad's current 60 s window, this one included (a burst of three gives 1, 2, 3, then 1 again in the next window). Read `attempts` from here for a live count. `event.recorded` is pushed once per window, with its usual shape and no count.
+- **History.** `async_get_events(type="keypad_code_rejected")` returns one `SecurityEvent` per keypad per window: `occurredAt` is the window start, `keypadNodeId` the keypad's node, `attemptCount` the rejected codes (at least 1) and `lastAttemptAt` the latest (epoch ms). `source` is `system`, `actor` is `System`, `sourceUserId` is `None` and `deviceId` is `node-<n>`. All three new fields are `None` on every other event type and absent on an older service.
+- **Compatibility.** Unknown `input.kind` values and unknown event `type` values still parse: ignore the ones you do not handle.
 
 ### Schlage locks (BE469 / BE468)
 

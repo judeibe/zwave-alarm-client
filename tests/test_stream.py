@@ -192,3 +192,33 @@ async def test_lock_removed_passes_through() -> None:
         await server.close()
 
     assert events == messages
+
+
+async def test_code_rejected_keypad_event_passes_through_without_a_code() -> None:
+    messages = [
+        {"type": "keypad.event", "nodeId": 12, "adapterId": "ring-keypad-v2", "input": {"kind": "code_rejected", "attempts": n}}
+        for n in (1, 2, 3)
+    ] + [
+        {"type": "keypad.event", "nodeId": 12, "adapterId": "ring-keypad-v2", "input": {"kind": "code_entered"}},
+        {"type": "keypad.event", "nodeId": 12, "adapterId": "ring-keypad-v2", "input": {"kind": "from_the_future", "attempts": 9}},
+    ]
+
+    async def handler(request: web.Request) -> web.WebSocketResponse:
+        ws = web.WebSocketResponse()
+        await ws.prepare(request)
+        for message in messages:
+            await ws.send_json(message)
+        await ws.close()
+        return ws
+
+    server = await _serve(handler)
+    try:
+        events = await _collect(server)
+    finally:
+        await server.close()
+
+    assert events == messages
+    rejected: list[api.KeypadEvent] = [e for e in events if e["input"]["kind"] == "code_rejected"]
+    assert [e["input"]["attempts"] for e in rejected] == [1, 2, 3]
+    assert {key for e in rejected for key in e["input"]} == {"kind", "attempts"}  # no code, user or reason
+    assert {key for e in rejected for key in e} == {"type", "nodeId", "adapterId", "input"}

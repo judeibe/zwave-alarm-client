@@ -27,7 +27,8 @@ SecurityEventType = Literal[
     "mode_schedule_added", "mode_schedule_updated", "mode_schedule_removed",
     "mode_schedule_applied", "mode_schedule_skipped",
     "lock_locked", "lock_unlocked", "lock_jammed", "lock_offline", "lock_online",  # deviceId "node-<n>"
-]  # keypad kinds arrive with service phase 6b
+    "keypad_code_rejected",  # deviceId "node-<n>"; one event per keypad per 60 s window
+]  # other keypad kinds arrive with service phase 6b
 LockAction = Literal["lock", "unlock"]
 LockModeKey = Literal["disarmed", "armed_home", "armed_away"]
 LockSyncStatus = Literal["synced", "failed"]
@@ -305,6 +306,12 @@ class SecurityEvent(TypedDict):
     actor: NotRequired[str | None]
     deviceId: NotRequired[str | None]
     deviceName: NotRequired[str | None]
+    # `keypad_code_rejected` only; `None` on every other type, absent on older services. One event
+    # covers a 60 s window per keypad: `occurredAt` is the window start, `attemptCount` the rejected codes so far
+    # (at least 1) and `lastAttemptAt` the latest one (epoch ms). Never carries the code or why it was rejected.
+    keypadNodeId: NotRequired[int | None]
+    attemptCount: NotRequired[int | None]
+    lastAttemptAt: NotRequired[int | None]
 
 
 class HaLink(TypedDict):
@@ -349,12 +356,19 @@ class KeypadSettingsUpdate(TypedDict, total=False):
 class KeypadInput(TypedDict):
     """The `input` of a `keypad.event`; never carries the code.
 
-    `kind` is open-ended (known: `code_entered`, `arm_away`, `arm_home`, `disarm`, `cancel`, `emergency`): ignore
-    kinds you do not know. `emergency` is present only when `kind` is `emergency`.
+    `kind` is open-ended (known: `code_entered`, `arm_away`, `arm_home`, `disarm`, `cancel`, `emergency`,
+    `code_rejected`): ignore kinds you do not know. `emergency` is present only when `kind` is `emergency`;
+    `attempts` only when `kind` is `code_rejected`.
+
+    `code_rejected` is sent for every rejected code (unknown, locked, expired, outside a guest's schedule, or a
+    duress code used to arm), never for a refusal with no code typed. It carries neither the code, the user nor
+    the reason. `attempts` counts rejected codes in the keypad's current 60 s window, this one included, so a burst
+    of three arrives as 1, 2, 3 and the count restarts at 1 in the next window.
     """
 
     kind: str
     emergency: NotRequired[Literal["fire", "police", "medical"]]
+    attempts: NotRequired[int]  # `code_rejected` only; at least 1
 
 
 class KeypadEvent(TypedDict):
