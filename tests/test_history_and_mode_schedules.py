@@ -88,3 +88,59 @@ async def test_mode_schedule_errors_and_unknown_field() -> None:
             await _call(api.async_delete_mode_schedule, "nope")
     with pytest.raises(TypeError):
         await _call(api.async_update_mode_schedule, "m1", colour="red")
+
+
+REJECTED = {
+    "id": "e7", "type": "keypad_code_rejected", "source": "system", "sourceUserId": None, "relatedZoneId": None,
+    "relatedSensorId": None, "details": "Code rejected at keypad (3 attempts)", "occurredAt": 1_700_000_000_000,
+    "actor": "System", "deviceId": "node-12", "deviceName": "Ring Keypad",
+    "keypadNodeId": 12, "attemptCount": 3, "lastAttemptAt": 1_700_000_042_000,
+}
+ARMED = {
+    "id": "e8", "type": "armed", "source": "app", "sourceUserId": "u1", "relatedZoneId": None, "relatedSensorId": None,
+    "details": None, "occurredAt": 1_700_000_100_000, "actor": "Alex", "deviceId": None, "deviceName": None,
+    "keypadNodeId": None, "attemptCount": None, "lastAttemptAt": None,
+}
+
+
+def test_keypad_code_rejected_is_a_security_event_type() -> None:
+    assert "keypad_code_rejected" in api.SecurityEventType.__args__
+
+
+async def test_rejected_code_events_filter_by_type_and_keep_the_new_fields() -> None:
+    with aioresponses() as mocked:
+        mocked.get(f"{BASE}/events?type=keypad_code_rejected", payload=[REJECTED])
+        mocked.get(f"{BASE}/events?type=armed%2Ckeypad_code_rejected", payload=[ARMED, REJECTED])
+        only = await _call(api.async_get_events, type="keypad_code_rejected")
+        mixed = await _call(api.async_get_events, type=["armed", "keypad_code_rejected"])
+    assert only == [REJECTED]
+    assert (only[0]["keypadNodeId"], only[0]["attemptCount"], only[0]["lastAttemptAt"]) == (12, 3, 1_700_000_042_000)
+    assert only[0]["lastAttemptAt"] >= only[0]["occurredAt"]
+    assert mixed == [ARMED, REJECTED]
+
+
+async def test_new_event_fields_are_null_on_other_types_and_absent_on_older_services() -> None:
+    older = {"id": "e1", "type": "armed", "source": "app", "sourceUserId": None, "relatedZoneId": None,
+             "relatedSensorId": None, "details": None, "occurredAt": 1}
+    with aioresponses() as mocked:
+        mocked.get(f"{BASE}/events", payload=[ARMED, older])
+        events = await _call(api.async_get_events)
+    assert events[0]["keypadNodeId"] is None and events[0]["attemptCount"] is None
+    assert events[0]["lastAttemptAt"] is None
+    assert not {"keypadNodeId", "attemptCount", "lastAttemptAt"} & set(events[1])
+
+
+async def test_unknown_event_types_and_fields_still_parse() -> None:
+    future = {**REJECTED, "id": "e9", "type": "from_the_future", "somethingNew": 1}
+    with aioresponses() as mocked:
+        mocked.get(f"{BASE}/events", payload=[future, REJECTED])
+        events = await _call(api.async_get_events)
+    assert events == [future, REJECTED]
+
+
+def test_rejected_code_models_carry_no_code_field() -> None:
+    forbidden = {"code", "pin", "enteredCode", "userId", "reason"}
+    assert not forbidden & set(api.KeypadInput.__annotations__)
+    assert not forbidden & set(api.SecurityEvent.__annotations__)
+    assert {"keypadNodeId", "attemptCount", "lastAttemptAt"} <= set(api.SecurityEvent.__annotations__)
+    assert "attempts" in api.KeypadInput.__annotations__
